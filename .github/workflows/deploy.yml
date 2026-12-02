@@ -5,6 +5,7 @@ on:
     branches: [main, master]
     paths:
       - 'worker/**'
+      - '.github/workflows/deploy.yml'
 
 jobs:
   deploy:
@@ -30,6 +31,23 @@ jobs:
         run: npm test
         working-directory: worker
 
+      - name: Cloudflare-Token melden
+        # Token-ID (kein Geheimnis) für die Zuordnung Secret ↔ Token in der Landkarte (ecke-lt-landscape, Zugänge).
+        # Bricht nie ab; ohne ID nur eine Warnung.
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          acc=${CLOUDFLARE_ACCOUNT_ID:-$(grep -rhoE 'account_id"?[[:space:]]*[:=][[:space:]]*"[0-9a-f]{32}"' --include='wrangler.*' --exclude-dir=node_modules . 2>/dev/null | grep -oE '[0-9a-f]{32}' | head -1)}
+          for pair in CLOUDFLARE_API_TOKEN; do
+            var=${pair%%=*}; s=${pair#*=}; t=$(printenv "$var" || true); id=""
+            [ -n "$t" ] || { echo "::warning::Secret $s ist leer, Token-ID nicht gemeldet"; continue; }
+            for p in /user/tokens/verify ${acc:+/accounts/$acc/tokens/verify}; do
+              id=$(curl -s -H "Authorization: Bearer $t" "https://api.cloudflare.com/client/v4$p" | jq -r 'if .success then .result.id // empty else empty end' 2>/dev/null || true)
+              [ -n "$id" ] && break
+            done
+            if [ -n "$id" ]; then echo "cloudflare-token secret=$s id=$id"; else echo "::warning::Token-ID von $s nicht ermittelbar"; fi
+          done
       - name: Deploy
         run: npm run deploy
         working-directory: worker
