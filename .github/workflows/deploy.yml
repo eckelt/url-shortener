@@ -8,9 +8,20 @@ on:
       - '.github/workflows/deploy.yml'
 
 jobs:
+  # Drift-Prüfung (drift-sperrt, Vorlage templates/twin-check.yml in ecke-lt-landscape): neue Struktur-Drift oder
+  # Werkzeugfehler sperrt den Deploy. Repo-Variable TWIN_CHECK=aus überspringt sie; der Deploy läuft dann mit Warnung.
+  twin-check:
+    uses: ./.github/workflows/twin-check.yml
+    secrets: inherit
   deploy:
+    needs: [twin-check]
+    # auch bei übersprungenem twin-check (TWIN_CHECK=aus), nie nach einem roten oder abgebrochenen Job
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     steps:
+      - name: Drift-Prüfung abgeschaltet?
+        if: vars.TWIN_CHECK == 'aus'
+        run: echo "::warning::Drift-Prüfung abgeschaltet (Repo-Variable TWIN_CHECK=aus) – Deploy ohne twin-check"
       - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v7

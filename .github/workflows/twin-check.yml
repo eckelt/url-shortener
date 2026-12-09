@@ -1,0 +1,91 @@
+name: Drift prüfen
+
+# Vorlage: eckelt/ecke-lt-landscape templates/twin-check.yml (Change drift-sperrt, ADR 2026-10-25-drift-sperrt).
+# Kopie je Repo als .github/workflows/twin-check.yml; anpassen nur `branches` (Deploy-Branch) und `paths-ignore`
+# (= `paths` des Deploy-Workflows; Deploy ohne Pfadfilter: "**"). scripts/twin-check warnt „Vorlage veraltet“, wenn
+# die Kopie sonst abweicht.
+# Ein Lauf je Push: Deployt der Push, ruft der Deploy-Workflow diesen Check als Job `twin-check` (workflow_call,
+# needs am Deploy-Job); sonst läuft er hier eigenständig.
+# Sperrt neue Struktur-Drift (Exit 1) und Werkzeugfehler (Exit 2, z.B. Secret fehlt); Notausgang: Trailer
+# `Drift-Ok: <Grund>` im Kopf-Commit des Pushs bzw. im letzten Commit des Pull Requests.
+# Abschalten ohne Code (Kosten): Repo-Variable TWIN_CHECK=aus (`gh variable set TWIN_CHECK -b aus -R <owner>/<repo>`);
+# dann wird der Job übersprungen (grau, keine Actions-Minuten), der Deploy läuft weiter und meldet es als Warnung.
+# Wieder an: `gh variable delete TWIN_CHECK -R <owner>/<repo>`.
+on:
+  pull_request:
+  push:
+    branches: [master]
+    paths-ignore:
+      - worker/**
+      - .github/workflows/deploy.yml
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  twin-check:
+    if: vars.TWIN_CHECK != 'aus'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      KOPF: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: repo
+          fetch-depth: 0  # Basis des Pushs bzw. des Pull Requests
+          persist-credentials: false
+      # Fehlt das Secret: Fork-PR → übersprungen (grün mit Warnung); sonst Exit 2, außer der Kopf-Commit trägt Drift-Ok.
+      - name: Token prüfen
+        id: token
+        env:
+          TOKEN: ${{ secrets.TWIN_READ_TOKEN }}
+          FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          if [ -n "$TOKEN" ]; then
+            if git ls-remote -q "https://x-access-token:$TOKEN@github.com/eckelt/ecke-lt-landscape" HEAD >/dev/null 2>&1; then echo "ok=1" >> "$GITHUB_OUTPUT"; exit 0; fi
+            echo "::error::Secret TWIN_READ_TOKEN ungültig oder ohne Lesezugriff auf eckelt/ecke-lt-landscape – neu setzen: gh secret set TWIN_READ_TOKEN -R $GITHUB_REPOSITORY"
+            exit 2
+          fi
+          if [ "$FORK" = true ]; then echo "::warning::Drift-Prüfung ohne Token übersprungen (Pull Request aus einem Fork)"; exit 0; fi
+          grund=$(git -C repo log -1 --format='%(trailers:key=Drift-Ok,valueonly)' "$KOPF" | sed '/^$/d' | tail -1)
+          if [ -n "$grund" ]; then echo "::warning::quittiert: $grund – Secret TWIN_READ_TOKEN fehlt, Drift ungeprüft"; exit 0; fi
+          echo "::error::Secret TWIN_READ_TOKEN fehlt – Drift-Prüfung ohne Token nicht möglich (gh secret set TWIN_READ_TOKEN -R $GITHUB_REPOSITORY)"
+          exit 2
+      - uses: actions/checkout@v7
+        if: steps.token.outputs.ok
+        with:
+          repository: eckelt/ecke-lt-landscape
+          token: ${{ secrets.TWIN_READ_TOKEN }}
+          path: _landscape
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        if: steps.token.outputs.ok
+        with:
+          python-version: "3.12"
+      - if: steps.token.outputs.ok
+        run: pip install --quiet pyyaml
+      # Antworten von GitHub über Läufe behalten (Kontingent): Schlüssel je Lauf, Wiederherstellung über das Präfix.
+      - name: Zwischenspeicher der GitHub-Antworten
+        if: steps.token.outputs.ok
+        uses: actions/cache/restore@v4
+        with:
+          path: .twin-blob-cache
+          key: twin-check-${{ github.run_id }}
+          restore-keys: twin-check-
+      - name: Drift prüfen
+        if: steps.token.outputs.ok
+        env:
+          GH_TOKEN: ${{ secrets.TWIN_READ_TOKEN }}
+          TWIN_BLOB_CACHE: ${{ github.workspace }}/.twin-blob-cache
+          BASIS: ${{ github.event.pull_request.base.sha || github.event.before }}
+          ERSTER: ${{ github.event.commits[0].id }}
+          REPO: ${{ github.event.repository.name }}
+        run: python3 _landscape/scripts/twin-check "$REPO=repo" --basis "${BASIS:-$KOPF}" --kopf "$KOPF" ${ERSTER:+--erster "$ERSTER"}
+      - name: Zwischenspeicher sichern
+        if: ${{ !cancelled() && steps.token.outputs.ok }}
+        uses: actions/cache/save@v4
+        with:
+          path: .twin-blob-cache
+          key: twin-check-${{ github.run_id }}
