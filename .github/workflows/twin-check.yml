@@ -1,11 +1,11 @@
 name: Drift prüfen
 
-# Vorlage: eckelt/ecke-lt-landscape templates/twin-check.yml (Change drift-sperrt, ADR 2026-10-25-drift-sperrt).
-# Kopie je Repo als .github/workflows/twin-check.yml; anpassen nur `branches` (Deploy-Branch) und `paths-ignore`
-# (= `paths` des Deploy-Workflows; Deploy ohne Pfadfilter: "**"). scripts/twin-check warnt „Vorlage veraltet“, wenn
-# die Kopie sonst abweicht.
-# Ein Lauf je Push: Deployt der Push, ruft der Deploy-Workflow diesen Check als Job `twin-check` (workflow_call,
-# needs am Deploy-Job); sonst läuft er hier eigenständig.
+# Vorlage: eckelt/ecke-lt-landscape templates/twin-check.yml (Change drift-sperrt, ADR 2026-10-25-drift-sperrt;
+# twin-holt-per-git, ADR 2026-12-10-twin-holt-per-git). Kopie je Repo unverändert als .github/workflows/twin-check.yml;
+# scripts/twin-check warnt „Vorlage veraltet“, wenn die Kopie abweicht.
+# Läuft nur bei Pull Requests und als Job `twin-check` des Deploy-Workflows (workflow_call, needs am Deploy-Job):
+# ein Push startet den Check höchstens einmal, über den Deploy; Pushes ohne Deploy prüft change-branch abschluss.
+# Inhalte der übrigen Repos holt git (Teilklon, Kopf-Commit, ohne Dateien über 1 MB), nie die REST-API von GitHub.
 # Sperrt neue Struktur-Drift (Exit 1) und Werkzeugfehler (Exit 2, z.B. Secret fehlt); Notausgang: Trailer
 # `Drift-Ok: <Grund>` im Kopf-Commit des Pushs bzw. im letzten Commit des Pull Requests.
 # Abschalten ohne Code (Kosten): Repo-Variable TWIN_CHECK=aus (`gh variable set TWIN_CHECK -b aus -R <owner>/<repo>`);
@@ -13,11 +13,6 @@ name: Drift prüfen
 # Wieder an: `gh variable delete TWIN_CHECK -R <owner>/<repo>`.
 on:
   pull_request:
-  push:
-    branches: [master]
-    paths-ignore:
-      - worker/**
-      - .github/workflows/deploy.yml
   workflow_call:
 
 permissions:
@@ -66,26 +61,38 @@ jobs:
           python-version: "3.12"
       - if: steps.token.outputs.ok
         run: pip install --quiet pyyaml
-      # Antworten von GitHub über Läufe behalten (Kontingent): Schlüssel je Lauf, Wiederherstellung über das Präfix.
-      - name: Zwischenspeicher der GitHub-Antworten
+      # Übrige Repos aus _landscape/landscape.yaml per git (zählt nicht gegen das REST-Limit): Teilklon des Kopf-Commits
+      # ohne Dateien über 1 MB nach _klone/<name>; die Landscape ist _landscape. Das Token gilt nur für den einen Befehl
+      # (http.extraheader), auf dem Runner bleibt nichts gespeichert. Nicht klonbar → Exit 2 mit Repo und Secret.
+      - name: Repos klonen
         if: steps.token.outputs.ok
-        uses: actions/cache/restore@v4
-        with:
-          path: .twin-blob-cache
-          key: twin-check-${{ github.run_id }}
-          restore-keys: twin-check-
+        env:
+          TOKEN: ${{ secrets.TWIN_READ_TOKEN }}
+          REPO: ${{ github.event.repository.name }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          : > klone.txt
+          python3 -c 'import sys, yaml
+          for r in yaml.safe_load(open("_landscape/landscape.yaml"))["repos"]:
+              print(r["name"], r["remote"], r.get("branch", "main"))' | while read -r name remote branch; do
+            [ "$name" = "$REPO" ] && continue
+            if [ "$remote" = eckelt/ecke-lt-landscape ]; then
+              git -C _landscape rev-parse -q --verify "refs/remotes/origin/$branch" >/dev/null \
+                || git -C _landscape update-ref "refs/remotes/origin/$branch" HEAD
+              echo "--git $name=_landscape" >> klone.txt
+              continue
+            fi
+            if ! git -c "http.https://github.com/.extraheader=$auth" clone -q --depth 1 --filter=blob:limit=1m \
+                --no-checkout --branch "$branch" "https://github.com/$remote.git" "_klone/$name"; then
+              echo "::error::$name: $remote nicht klonbar – Lesezugriff von Secret TWIN_READ_TOKEN prüfen (gh secret set TWIN_READ_TOKEN -R $GITHUB_REPOSITORY)"
+              exit 2
+            fi
+            echo "--git $name=_klone/$name" >> klone.txt
+          done
       - name: Drift prüfen
         if: steps.token.outputs.ok
         env:
-          GH_TOKEN: ${{ secrets.TWIN_READ_TOKEN }}
-          TWIN_BLOB_CACHE: ${{ github.workspace }}/.twin-blob-cache
           BASIS: ${{ github.event.pull_request.base.sha || github.event.before }}
           ERSTER: ${{ github.event.commits[0].id }}
           REPO: ${{ github.event.repository.name }}
-        run: python3 _landscape/scripts/twin-check "$REPO=repo" --basis "${BASIS:-$KOPF}" --kopf "$KOPF" ${ERSTER:+--erster "$ERSTER"}
-      - name: Zwischenspeicher sichern
-        if: ${{ !cancelled() && steps.token.outputs.ok }}
-        uses: actions/cache/save@v4
-        with:
-          path: .twin-blob-cache
-          key: twin-check-${{ github.run_id }}
+        run: python3 _landscape/scripts/twin-check "$REPO=repo" --basis "${BASIS:-$KOPF}" --kopf "$KOPF" ${ERSTER:+--erster "$ERSTER"} $(cat klone.txt)
