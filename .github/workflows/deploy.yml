@@ -43,7 +43,7 @@ jobs:
         working-directory: worker
 
       - name: Cloudflare-Token melden
-        # Token-ID (kein Geheimnis) für die Zuordnung Secret ↔ Token in der Landkarte (ecke-lt-landscape, Zugänge).
+        # Token-ID (kein Geheimnis) und Status für Zuordnung und Nachweis am Wert in der Landkarte (ecke-lt-landscape, Zugänge).
         # Bricht nie ab; ohne ID nur eine Warnung.
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -54,7 +54,7 @@ jobs:
             var=${pair%%=*}; s=${pair#*=}; t=$(printenv "$var" || true); id=""
             [ -n "$t" ] || { echo "::warning::Secret $s ist leer, Token-ID nicht gemeldet"; continue; }
             for p in /user/tokens/verify ${acc:+/accounts/$acc/tokens/verify}; do
-              id=$(curl -s -H "Authorization: Bearer $t" "https://api.cloudflare.com/client/v4$p" | jq -r 'if .success then .result.id // empty else empty end' 2>/dev/null || true)
+              id=$(curl -s -H "Authorization: Bearer $t" "https://api.cloudflare.com/client/v4$p" | jq -r 'if .success and .result.id then "\(.result.id)\(if .result.status then " status=\(.result.status)" else "" end)" else empty end' 2>/dev/null || true)
               [ -n "$id" ] && break
             done
             if [ -n "$id" ]; then echo "cloudflare-token secret=$s id=$id"; else echo "::warning::Token-ID von $s nicht ermittelbar"; fi
