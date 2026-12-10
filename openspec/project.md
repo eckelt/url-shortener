@@ -9,7 +9,7 @@
 Alle Fundstellen `[datei:zeile]` beziehen sich auf den genannten Commit und sind relativ zum Repo-Root. `[landscape:…]` verweist auf das Repo ecke-lt-landscape. Konventionen: `landscape:CONVENTIONS.md`.
 Zusätzlich verwendet dieser Text `[git log: …]` für Aussagen über die Commit-Historie dieses Repos (prüfbar mit `git log --follow --format='%h %an %cs %s' -- <datei>`).
 
-**Achtung beim Committen:** Jeder Push auf `master` startet `.github/workflows/docker-publish.yml` (Go-Test, Docker-Build und Push eines Images), auch wenn nur `openspec/**` oder `twin.json` geändert werden [.github/workflows/docker-publish.yml:3-7; .github/workflows/docker-publish.yml:42-47; landscape:landscape.yaml:30-34]. Der Worker-Deploy startet dagegen nur bei Änderungen unter `worker/**` [.github/workflows/deploy.yml:3-7].
+**Committen:** Der Worker-Deploy startet nur bei Änderungen unter `worker/**` [.github/workflows/deploy.yml:3-7]. Der geerbte Workflow `docker-publish.yml` (Go-Test, Docker-Build, Push nach `docker.pkg.github.com`) ist entfernt (2026-12-10): Er schlug seit 2026-12-02 mit 401 fehl, das Image wird nicht gebraucht [Inhaber-Auskunft 2026-12-10].
 
 ## Capabilities
 
@@ -19,7 +19,7 @@ Zusätzlich verwendet dieser Text `[git log: …]` für Aussagen über die Commi
 | link-creation | `openspec/specs/link-creation/spec.md` | live (Cloudflare Worker) |
 | deploy | `openspec/specs/deploy/spec.md` | Workflows im Repo |
 
-Der geerbte Go/Docker-Teil (`url-shortener.go`, `database.go`, `public/`, `Dockerfile`, `docker-compose.yml`, `.github/workflows/docker-publish.yml`) ist Altlast im Repo, nicht in Betrieb [Nutzer-Auskunft 2026-09-27]. Entfernung: Landscape-Backlog B12 [landscape:backlog.md:20]. `docker-publish.yml` läuft trotzdem bei jedem Push auf `master` weiter, solange B12 nicht umgesetzt ist [.github/workflows/docker-publish.yml:3-7].
+Der geerbte Go/Docker-Teil (`url-shortener.go`, `database.go`, `public/`, `Dockerfile`, `docker-compose.yml`) ist Altlast im Repo, nicht in Betrieb [Nutzer-Auskunft 2026-09-27]. Entfernung: Landscape-Backlog B12 [landscape:backlog.md:20]. Der zugehörige Workflow `.github/workflows/docker-publish.yml` ist seit 2026-12-10 entfernt; Go-Tests und Docker-Build laufen damit in keiner CI mehr.
 
 ## Zweck
 
@@ -50,7 +50,7 @@ Dateien nach Herkunft (erster Commit / Autoren laut `git log --follow`):
 | `Dockerfile` | geerbt, überarbeitet (1 Haals, 1 Corpet, 17 Nils Eckelt) | [git log: 69b9717] |
 | `docker-compose.yml` | geerbt (nur dunderrrrrr, unverändert) | [git log: 14e1732] |
 | `.gitignore`, `README.md` | geerbt; README 2026-06-06 vollständig auf den Worker umgeschrieben | [git log: d8098c5; 2673509; 65d71f9] |
-| `.github/workflows/docker-publish.yml`, `go.mod`, `go.sum`, `url-shortener_test.go`, `*.crt` | eigen (Nils Eckelt, 2020–2022) | [git log: fd60325; afe5e57; 2812796; cbabb9a; 87cccac; a33664e] |
+| `.github/workflows/docker-publish.yml` (entfernt 2026-12-10), `go.mod`, `go.sum`, `url-shortener_test.go`, `*.crt` | eigen (Nils Eckelt, 2020–2022) | [git log: fd60325; afe5e57; 2812796; cbabb9a; 87cccac; a33664e] |
 | `worker/**`, `.github/workflows/deploy.yml` | eigen (Claude/Nils Eckelt, 2026-06-06) | [git log: cce04eb; 9e3b98d; cefd55b; eaa3a4e] |
 
 ## Schnittstellen
@@ -73,7 +73,7 @@ Bekannte Nutzer: ein iOS-Kurzbefehl ruft die Kürz-API auf (Anleitung in der REA
 | KV-Namespace, Binding `URLS` (Schlüssel = Code, Wert = Ziel-URL) | Cloudflare Workers KV | `cloudflare-kv:kv@1` | [worker/wrangler.toml:12-13; worker/src/index.ts:2; worker/src/index.ts:131; worker/src/index.ts:166; landscape:inventory/raw/cloudflare.yaml:73-75] |
 | Deploy per `wrangler deploy` (Secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`) | Cloudflare Workers | `cloudflare-workers:deploy-api@1` | [.github/workflows/deploy.yml:29-34; worker/package.json:7] |
 | Stylesheet `https://unpkg.com/bonsai.css@latest/dist/bonsai.min.css` (im Browser geladen) | unpkg | `unpkg:cdn@1` | [worker/src/index.ts:46; public/index.html:7] |
-| GitHub Actions (Worker-Deploy; `docker-publish.yml` läuft ebenfalls, siehe Hinweis oben) | GitHub Actions | `github-actions:workflows@1` | [.github/workflows/deploy.yml:10-13] |
+| GitHub Actions (Worker-Deploy) | GitHub Actions | `github-actions:workflows@1` | [.github/workflows/deploy.yml:10-13] |
 
 ## Datenflüsse
 
@@ -107,7 +107,7 @@ Keine. url-shortener nutzt keine anderen ecke.lt-Produkte und keine internen Lib
 | Cloudflare Workers | Laufzeit, Route, Custom Domain, Deploy-Ziel | [worker/wrangler.toml:1-3; worker/wrangler.toml:18-24; landscape:inventory/raw/cloudflare.yaml:66-70] |
 | Cloudflare Workers KV | Speicher der Kurzlinks (Binding `URLS`) | [worker/wrangler.toml:12-13; landscape:inventory/raw/cloudflare.yaml:75] |
 | unpkg | CDN für `bonsai.css` (unversioniert `@latest`) | [worker/src/index.ts:46] |
-| GitHub Actions | CI für den Worker-Deploy (`docker-publish.yml` läuft ebenfalls weiter, siehe Hinweis oben) | [.github/workflows/deploy.yml:10-13] |
+| GitHub Actions | CI für den Worker-Deploy | [.github/workflows/deploy.yml:10-13] |
 
 Build-Werkzeuge (nur Entwicklung): `wrangler`, `typescript`, `@cloudflare/workers-types` im Worker [worker/package.json:10-14].
 
